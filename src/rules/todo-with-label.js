@@ -1,5 +1,6 @@
 const fs = require("fs");
-const { execSync } = require("child_process");
+const path = require("path");
+const { execFileSync } = require("child_process");
 const debug = require("debug");
 
 const console = {
@@ -35,9 +36,31 @@ function stripBlockLinePrefix(rawLine) {
   return { prefix, content };
 }
 
-function extractAuthorEmail(blameOutput) {
-  const emailMatch = blameOutput.match(/author-mail <([^>]+)>/);
-  return emailMatch ? emailMatch[1] : DEFAULT_AUTHOR_EMAIL;
+// Maps every line of `git blame --porcelain` output to its author's email.
+function parseBlameAuthors(blameOutput) {
+  const emailsByCommit = new Map();
+  const emailsByLine = new Map();
+  let currentCommit = null;
+  let currentLine = null;
+
+  blameOutput.split("\n").forEach((row) => {
+    const header = row.match(/^([0-9a-f]{40}) \d+ (\d+)/);
+    if (header) {
+      currentCommit = header[1];
+      currentLine = Number(header[2]);
+      return;
+    }
+    const mail = row.match(/^author-mail <([^>]*)>/);
+    if (mail) {
+      emailsByCommit.set(currentCommit, mail[1]);
+      return;
+    }
+    if (row.startsWith("\t") && emailsByCommit.has(currentCommit)) {
+      emailsByLine.set(currentLine, emailsByCommit.get(currentCommit));
+    }
+  });
+
+  return emailsByLine;
 }
 
 function extractNameFromEmail(email) {
@@ -45,16 +68,25 @@ function extractNameFromEmail(email) {
   return nameMatch ? nameMatch[0] : email;
 }
 
-function getGitEmail(line, filePath) {
+// Runs `git blame` once for the whole file. Arguments go straight to `git`
+// (no shell), so the file name can never be interpreted as a command.
+function readBlameAuthors(filePath) {
   try {
     if (!fs.existsSync(filePath)) {
-      return DEFAULT_AUTHOR_EMAIL;
+      return new Map();
     }
-    const command = `git blame -L ${line},${line} --porcelain ${filePath}`;
-    const blameOutput = execSync(command, { encoding: "utf-8" });
-    return extractAuthorEmail(blameOutput);
+    const blameOutput = execFileSync(
+      "git",
+      ["blame", "--porcelain", "--", path.basename(filePath)],
+      {
+        cwd: path.dirname(filePath),
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    return parseBlameAuthors(blameOutput);
   } catch (error) {
-    return DEFAULT_AUTHOR_EMAIL;
+    return new Map();
   }
 }
 
@@ -90,15 +122,25 @@ module.exports = {
     const passedPattern = options[0]?.pattern?.trim();
 
     const usedTypes = (passedTypes || DEFAULT_TYPES).join("|");
-    const STARTS_WITH_TYPE_PATTERN = new RegExp(`^(${usedTypes})(.*)$`);
+    const STARTS_WITH_TYPE_PATTERN = new RegExp(`^(${usedTypes})\\b(.*)$`);
     const defaultPattern = `^(${usedTypes})\\((\\w+)\\)\\s*\\:\\s+(.*)$`;
 
     const [messageId, validPattern] = passedPattern
       ? ["invalid-pattern", new RegExp(passedPattern)]
       : ["without-label", new RegExp(defaultPattern)];
 
-    function buildFixedComment(line, filePath, text) {
-      const email = getGitEmail(line, filePath);
+    let blameAuthors = null;
+
+    // Blame is read lazily and only once per linted file.
+    function getAuthorEmail(line) {
+      if (!blameAuthors) {
+        blameAuthors = readBlameAuthors(context.filename);
+      }
+      return blameAuthors.get(line) ?? DEFAULT_AUTHOR_EMAIL;
+    }
+
+    function buildFixedComment(line, text) {
+      const email = getAuthorEmail(line);
       const name = extractNameFromEmail(email);
       const match = text.match(STARTS_WITH_TYPE_PATTERN);
       const [_, type, rest] = match;
@@ -117,21 +159,18 @@ module.exports = {
 
       if (!validPattern.test(text)) {
         console.log("❌", text);
-        context.report({
+        const report = {
           loc,
           messageId,
           data: { text, pattern: String(validPattern) },
-          fix(fixer) {
-            if (passedPattern) {
-              throw new Error(
-                '--fix is not supported with used "pattern" option',
-              );
-            }
-            const filePath = context.filename;
-            const fixedComment = buildFixedComment(line, filePath, text);
-            return buildFix(fixer, fixedComment);
-          },
-        });
+        };
+        // A custom `pattern` has no known shape to rebuild, so the problem is
+        // reported without an autofix (instead of crashing the whole lint).
+        if (!passedPattern) {
+          report.fix = (fixer) =>
+            buildFix(fixer, buildFixedComment(line, text));
+        }
+        context.report(report);
       } else {
         console.log("✅", text);
       }

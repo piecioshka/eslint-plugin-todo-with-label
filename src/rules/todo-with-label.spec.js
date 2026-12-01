@@ -43,6 +43,9 @@ describe("no options", () => {
         valid("// TODO(piecioshka): without-label #1"),
         valid("// TODO(piecioshka) : without-label #2"),
         valid("var c = 4; // This is not TODO"),
+        valid("// INFORMATION about the module"),
+        valid("// BUGS are tracked elsewhere"),
+        valid("// TODOS live in the tracker"),
       ],
       invalid: [
         invalid(
@@ -174,8 +177,8 @@ describe("with options: pattern", () => {
     ruleTester.run("todo-with-label", todoWithLabelRule, {
       valid: [valid("// TODO(piecioshka): with-label #1")],
       invalid: [
-        // invalid("// TODO: without-label #1", "// TODO: without-label #1"),
-        // invalid("// FIXME: without-label #2", "// FIXME: without-label #2"),
+        invalid("// TODO: without-label #1", null),
+        invalid("// FIXME: without-label #2", null),
       ],
     });
   });
@@ -209,8 +212,8 @@ describe("with options: types and pattern", () => {
     ruleTester.run("todo-with-label", todoWithLabelRule, {
       valid: [valid("// TODO(piecioshka): with-label #1")],
       invalid: [
-        // invalid("// TODO: without-label #2", "// TODO: without-label #2"),
-        // invalid("// FIXME: without-label #3", "// FIXME: without-label #3"),
+        invalid("// TODO: without-label #2", null),
+        invalid("// FIXME: without-label #3", null),
       ],
     });
   });
@@ -246,12 +249,7 @@ describe("enable options: types, pattern", () => {
 
     ruleTester.run("todo-with-label", todoWithLabelRule, {
       valid: [valid("// FOO(author:@piecioshka): invalid-pattern #1")],
-      invalid: [
-        // invalid(
-        //   "// FOO(@piecioshka): invalid-pattern #2",
-        //   "// FOO(@piecioshka): invalid-pattern #2"
-        // ),
-      ],
+      invalid: [invalid("// FOO(@piecioshka): invalid-pattern #2", null)],
     });
   });
 
@@ -272,10 +270,11 @@ describe("enable options: types, pattern", () => {
         valid("/* NOTE: invalid-pattern #4 */"),
         valid("/*\n * BAR(author:@piecioshka): invalid-pattern #5\n */"),
       ],
-      // No `invalid` cases: with a custom `pattern`, the fixer throws, so
-      // RuleTester (which always applies fixes) cannot be used here. The
-      // single-line block above mirrors the existing line-comment tests.
-      invalid: [],
+      // With a custom `pattern` the problem is reported without an autofix.
+      invalid: [
+        invalid("/* FOO: invalid-pattern #6 */", null),
+        invalid("/*\n * BAR: invalid-pattern #7\n */", null),
+      ],
     });
   });
 });
