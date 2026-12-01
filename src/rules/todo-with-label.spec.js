@@ -46,6 +46,8 @@ describe("no options", () => {
         valid("// INFORMATION about the module"),
         valid("// BUGS are tracked elsewhere"),
         valid("// TODOS live in the tracker"),
+        valid("// TODO(jan.kowalski): label with a dot"),
+        valid("// TODO(anna-nowak): label with a dash"),
       ],
       invalid: [
         invalid(
@@ -71,6 +73,10 @@ describe("no options", () => {
         invalid(
           "// TODO(without-label #9)",
           "// TODO(unknown): (without-label #9)",
+        ),
+        invalid(
+          "// TODO(.hidden): label must start with a word character",
+          "// TODO(unknown): (.hidden): label must start with a word character",
         ),
       ],
     });

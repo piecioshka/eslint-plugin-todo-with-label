@@ -8,6 +8,15 @@ const console = {
 };
 
 const DEFAULT_AUTHOR_EMAIL = "unknown@unknown.com";
+const DEFAULT_LABEL = "unknown";
+
+// A label starts with a word character and may contain dots and dashes,
+// so logins taken from e-mails (e.g. `jan.kowalski`) are accepted.
+const LABEL_PATTERN = "\\w[\\w.-]*";
+const LABEL_REGEXP = new RegExp(`^${LABEL_PATTERN}$`);
+
+// `git blame` reports lines that are not committed yet with this commit.
+const UNCOMMITTED_COMMIT = "0".repeat(40);
 
 const DEFAULT_TYPES = [
   "TODO",
@@ -37,6 +46,7 @@ function stripBlockLinePrefix(rawLine) {
 }
 
 // Maps every line of `git blame --porcelain` output to its author's email.
+// Lines that are not committed yet are mapped to `null`.
 function parseBlameAuthors(blameOutput) {
   const emailsByCommit = new Map();
   const emailsByLine = new Map();
@@ -56,16 +66,39 @@ function parseBlameAuthors(blameOutput) {
       return;
     }
     if (row.startsWith("\t") && emailsByCommit.has(currentCommit)) {
-      emailsByLine.set(currentLine, emailsByCommit.get(currentCommit));
+      const email =
+        currentCommit === UNCOMMITTED_COMMIT
+          ? null
+          : emailsByCommit.get(currentCommit);
+      emailsByLine.set(currentLine, email);
     }
   });
 
   return emailsByLine;
 }
 
-function extractNameFromEmail(email) {
-  const nameMatch = email.split("@");
-  return nameMatch ? nameMatch[0] : email;
+// Builds a label from the local part of an e-mail. Characters that the
+// default label pattern does not accept are replaced with `_`, so the
+// autofix output is always valid and a second `--fix` pass changes nothing.
+function labelFromEmail(email) {
+  const localPart = email.split("@")[0];
+  const label = localPart.replace(/[^\w.-]+/g, "_").replace(/^[.-]+/, "");
+  return LABEL_REGEXP.test(label) ? label : DEFAULT_LABEL;
+}
+
+// Reads `user.email` from git config (the author of uncommitted lines).
+// Returns `null` when it is not set.
+function readLocalUserEmail(filePath) {
+  try {
+    const email = execFileSync("git", ["config", "user.email"], {
+      cwd: path.dirname(filePath),
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return email || null;
+  } catch (error) {
+    return null;
+  }
 }
 
 // Runs `git blame` once for the whole file. Arguments go straight to `git`
@@ -123,30 +156,47 @@ module.exports = {
 
     const usedTypes = (passedTypes || DEFAULT_TYPES).join("|");
     const STARTS_WITH_TYPE_PATTERN = new RegExp(`^(${usedTypes})\\b(.*)$`);
-    const defaultPattern = `^(${usedTypes})\\((\\w+)\\)\\s*\\:\\s+(.*)$`;
+    const defaultPattern = `^(${usedTypes})\\((${LABEL_PATTERN})\\)\\s*\\:\\s+(.*)$`;
 
     const [messageId, validPattern] = passedPattern
       ? ["invalid-pattern", new RegExp(passedPattern)]
       : ["without-label", new RegExp(defaultPattern)];
 
-    let blameAuthors = null;
+    // `context.filename` exists since ESLint 8.40, `getFilename()` was
+    // removed in ESLint 10.
+    const filename = context.filename ?? context.getFilename();
 
-    // Blame is read lazily and only once per linted file.
+    let blameAuthors = null;
+    let localUserEmail;
+
+    // Blame is read lazily and only once per linted file. Uncommitted lines
+    // belong to the local git user; `null` means the author is unknown and
+    // the problem is reported without an autofix.
     function getAuthorEmail(line) {
       if (!blameAuthors) {
-        blameAuthors = readBlameAuthors(context.filename);
+        blameAuthors = readBlameAuthors(filename);
       }
-      return blameAuthors.get(line) ?? DEFAULT_AUTHOR_EMAIL;
+      if (!blameAuthors.has(line)) {
+        return DEFAULT_AUTHOR_EMAIL;
+      }
+      const email = blameAuthors.get(line);
+      if (email !== null) {
+        return email;
+      }
+      if (localUserEmail === undefined) {
+        localUserEmail = readLocalUserEmail(filename);
+      }
+      return localUserEmail;
     }
 
     function buildFixedComment(line, text) {
       const email = getAuthorEmail(line);
-      const name = extractNameFromEmail(email);
-      const match = text.match(STARTS_WITH_TYPE_PATTERN);
-      const [_, type, rest] = match;
-      const clearRest = clearText(rest);
-      const fixedComment = `${type}(${name}): ${clearRest}`;
-      return fixedComment;
+      if (!email) {
+        return null;
+      }
+      const label = labelFromEmail(email);
+      const [, type, rest] = text.match(STARTS_WITH_TYPE_PATTERN);
+      return `${type}(${label}): ${clearText(rest)}`;
     }
 
     // Validates a single TODO-like text and reports it when invalid.
@@ -167,8 +217,10 @@ module.exports = {
         // A custom `pattern` has no known shape to rebuild, so the problem is
         // reported without an autofix (instead of crashing the whole lint).
         if (!passedPattern) {
-          report.fix = (fixer) =>
-            buildFix(fixer, buildFixedComment(line, text));
+          report.fix = (fixer) => {
+            const fixedComment = buildFixedComment(line, text);
+            return fixedComment ? buildFix(fixer, fixedComment) : null;
+          };
         }
         context.report(report);
       } else {

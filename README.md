@@ -41,7 +41,33 @@ Installation:
 npm install -D eslint eslint-plugin-todo-with-label
 ```
 
-Add `todo-with-label` to the plugins section of your `.eslintrc.js` configuration file:
+Flat config (`eslint.config.js`, ESLint 9 and 10):
+
+```javascript
+const todoWithLabel = require("eslint-plugin-todo-with-label");
+
+module.exports = [
+  // ...
+  todoWithLabel.configs.recommended,
+];
+```
+
+Or register the plugin and configure the rule yourself:
+
+```javascript
+const todoWithLabel = require("eslint-plugin-todo-with-label");
+
+module.exports = [
+  {
+    plugins: { "todo-with-label": todoWithLabel },
+    rules: {
+      "todo-with-label/has-valid-pattern": "error",
+    },
+  },
+];
+```
+
+Legacy config (`.eslintrc.js`, ESLint 8 and older):
 
 ```javascript
 module.exports = {
@@ -53,6 +79,20 @@ module.exports = {
   // ...
 };
 ```
+
+or `extends: ["plugin:todo-with-label/legacy-recommended"]`.
+
+## Autofix
+
+`eslint --fix` adds a label taken from the author of the line in `git blame`
+(the part of the e-mail before `@`):
+
+- `jan.kowalski@example.com` → `TODO(jan.kowalski): ...`
+- characters other than letters, digits, `_`, `.` and `-` are replaced with
+  `_` (`jan+tag@example.com` → `TODO(jan_tag): ...`)
+- lines that are not committed yet get the label from `git config user.email`;
+  when it is not set, the problem is reported without an autofix
+- files outside a git repository get the label `unknown`
 
 ## Options
 
@@ -81,9 +121,13 @@ Example values:
 
 ## Option: `pattern`
 
-Default value: `^TODO\\((\\w+)\\)\\: (.*)$`
+Default value (built from `types`):
+`^(TODO|NOTE|COMMENT|FIXME|BUG|HACK|INFO|XXX)\\((\\w[\\w.-]*)\\)\\s*\\:\\s+(.*)$`
+
+The label starts with a letter, digit or `_` and may contain dots and dashes.
 
 - **valid**: `TODO(label): any text here`
+- **valid**: `TODO(jan.kowalski): any text here`
 - **invalid**: `TODO: any text here`
 - **invalid**: `TODO - any text here`
 
